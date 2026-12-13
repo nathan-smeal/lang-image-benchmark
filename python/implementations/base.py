@@ -4,9 +4,18 @@ from typing import Callable, Literal
 
 @dataclass(frozen=True)
 class Implementation:
+    """One benchmark variant.
+
+    ``fn`` receives a fresh copy of the image (a NumPy array or a Pillow
+    image, depending on ``backend``) and returns the processed image.
+    ``mode`` records whether it modifies that copy ("in-place") or returns a
+    newly allocated image ("allocating"), so reports can show the difference.
+    """
+
     task: str
     slug: str
     description: str
     fn: Callable
     backend: Literal["numpy", "pillow"]
-    warmup: bool = False
+    mode: Literal["in-place", "allocating"] = "allocating"
+    slow: bool = False

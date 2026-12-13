@@ -1,151 +1,130 @@
+/*
+ * C image benchmark runner.
+ *
+ * Usage: c_bench <image> <iterations> <output_dir>
+ *
+ * Follows the shared runner contract (see ../README.md): the image is loaded
+ * as 8-bit RGB, each variant gets WARMUP untimed runs, every timed run starts
+ * from a fresh copy made outside the timer, and one JSON line per variant is
+ * written to stdout with the raw per-iteration times in nanoseconds.
+ */
+#define _POSIX_C_SOURCE 200809L
+
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
-#include <math.h>
+#include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
-typedef struct {
-    double mean;
-    double median;
-    double std_dev;
-    double min;
-    double max;
-    double total;
-} Stats;
+#define WARMUP 3
+#define CHANNELS 3
 
-static int cmp_double(const void *a, const void *b) {
-    double da = *(const double *)a;
-    double db = *(const double *)b;
-    if (da < db) return -1;
-    if (da > db) return 1;
+static int64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+/* mkdir -p without shelling out. */
+static int mkdir_p(const char *path) {
+    char buf[4096];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof(buf)) return -1;
+    memcpy(buf, path, len + 1);
+    for (char *p = buf + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(buf, 0777) != 0 && errno != EEXIST) return -1;
+            *p = '/';
+        }
+    }
+    if (mkdir(buf, 0777) != 0 && errno != EEXIST) return -1;
     return 0;
 }
 
-static Stats compute_stats(double *times, int n) {
-    Stats s;
-    qsort(times, n, sizeof(double), cmp_double);
-
-    s.total = 0.0;
-    for (int i = 0; i < n; i++) s.total += times[i];
-    s.mean = s.total / n;
-    s.median = times[n / 2];
-    s.min = times[0];
-    s.max = times[n - 1];
-
-    if (n > 1) {
-        double sum_sq = 0.0;
-        for (int i = 0; i < n; i++) {
-            double diff = times[i] - s.mean;
-            sum_sq += diff * diff;
-        }
-        s.std_dev = sqrt(sum_sq / (n - 1));
-    } else {
-        s.std_dev = 0.0;
-    }
-
-    return s;
-}
-
-static double get_time_sec(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec + ts.tv_nsec * 1e-9;
-}
-
-static void invert_pixels(unsigned char *pixels, int size) {
-    for (int i = 0; i < size; i++) {
+static void invert_pixels(unsigned char *pixels, size_t size) {
+    for (size_t i = 0; i < size; i++) {
         pixels[i] = 255 - pixels[i];
     }
 }
 
-int main(int argc, char *argv[]) {
-    const char *image_path = argc > 1 ? argv[1] : "../images/lenna.png";
-    int iterations = argc > 2 ? atoi(argv[2]) : 101;
+static void emit_json(const char *slug, const char *library, const char *mode,
+                      int width, int height, int iterations,
+                      const int64_t *times) {
+    printf("{\"language\":\"c\",\"task\":\"invert\",\"slug\":\"%s\","
+           "\"library\":\"%s\",\"mode\":\"%s\",\"width\":%d,\"height\":%d,"
+           "\"channels\":%d,\"iterations\":%d,\"warmup\":%d,\"times_ns\":[",
+           slug, library, mode, width, height, CHANNELS, iterations, WARMUP);
+    for (int i = 0; i < iterations; i++) {
+        printf(i ? ",%lld" : "%lld", (long long)times[i]);
+    }
+    printf("]}\n");
+}
 
-    int width, height, channels;
-    unsigned char *original = stbi_load(image_path, &width, &height, &channels, 0);
+int main(int argc, char *argv[]) {
+    if (argc < 4) {
+        fprintf(stderr, "usage: %s <image> <iterations> <output_dir>\n", argv[0]);
+        return 2;
+    }
+    const char *image_path = argv[1];
+    int iterations = atoi(argv[2]);
+    const char *output_dir = argv[3];
+    if (iterations < 1) {
+        fprintf(stderr, "iterations must be >= 1\n");
+        return 2;
+    }
+
+    int width, height, file_channels;
+    unsigned char *original =
+        stbi_load(image_path, &width, &height, &file_channels, CHANNELS);
     if (!original) {
         fprintf(stderr, "Failed to load image: %s\n", image_path);
         return 1;
     }
+    size_t size = (size_t)width * height * CHANNELS;
 
-    int size = width * height * channels;
-
-    /* Derive output directory from image path */
-    char output_dir[2048];
-    {
-        char img_dir[1024];
-        strncpy(img_dir, image_path, sizeof(img_dir) - 1);
-        img_dir[sizeof(img_dir) - 1] = '\0';
-        char *last_slash = strrchr(img_dir, '/');
-        if (last_slash) {
-            *last_slash = '\0';
-            snprintf(output_dir, sizeof(output_dir), "%s/../output", img_dir);
-        } else {
-            snprintf(output_dir, sizeof(output_dir), "../output");
-        }
-    }
-
-    /* Create output directory */
-    {
-        char mkdir_cmd[2200];
-        snprintf(mkdir_cmd, sizeof(mkdir_cmd), "mkdir -p %s", output_dir);
-        if (system(mkdir_cmd) != 0) {
-            fprintf(stderr, "Failed to create output directory\n");
-        }
-    }
-
-    unsigned char *working = (unsigned char *)malloc(size);
-    if (!working) {
-        fprintf(stderr, "Failed to allocate memory\n");
+    if (mkdir_p(output_dir) != 0) {
+        fprintf(stderr, "Failed to create output directory: %s\n", output_dir);
         stbi_image_free(original);
         return 1;
     }
 
-    double *times = (double *)malloc(iterations * sizeof(double));
-    if (!times) {
+    unsigned char *working = malloc(size);
+    int64_t *times = malloc((size_t)iterations * sizeof(int64_t));
+    if (!working || !times) {
         fprintf(stderr, "Failed to allocate memory\n");
-        free(working);
-        stbi_image_free(original);
         return 1;
     }
 
-    /* Benchmark: c-invert */
+    /* Variant: c-invert */
+    for (int i = 0; i < WARMUP; i++) {
+        memcpy(working, original, size);
+        invert_pixels(working, size);
+    }
     for (int i = 0; i < iterations; i++) {
         memcpy(working, original, size);
-        double start = get_time_sec();
+        int64_t start = now_ns();
         invert_pixels(working, size);
-        double elapsed = get_time_sec() - start;
-        times[i] = elapsed;
+        times[i] = now_ns() - start;
     }
 
-    /* Save output image */
-    {
-        char out_path[2200];
-        snprintf(out_path, sizeof(out_path), "%s/c-invert.png", output_dir);
-        stbi_write_png(out_path, width, height, channels, working, width * channels);
+    char out_path[4200];
+    snprintf(out_path, sizeof(out_path), "%s/c-invert.png", output_dir);
+    if (!stbi_write_png(out_path, width, height, CHANNELS, working,
+                        width * CHANNELS)) {
+        fprintf(stderr, "Failed to write %s\n", out_path);
+        return 1;
     }
 
-    Stats stats = compute_stats(times, iterations);
-
-    char header[256];
-    snprintf(header, sizeof(header),
-             "%-20s %12s %12s %12s %12s %12s %12s",
-             "slug", "mean", "median", "std_dev", "min", "max", "total");
-    printf("%s\n", header);
-    int header_len = (int)strlen(header);
-    for (int i = 0; i < header_len; i++) putchar('-');
-    putchar('\n');
-
-    printf("%-20s %12.6f %12.6f %12.6f %12.6f %12.6f %12.6f\n",
-           "c-invert",
-           stats.mean, stats.median, stats.std_dev,
-           stats.min, stats.max, stats.total);
+    emit_json("c-invert", "manual byte loop", "in-place", width, height,
+              iterations, times);
 
     free(times);
     free(working);

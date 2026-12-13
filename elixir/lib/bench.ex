@@ -1,121 +1,84 @@
 defmodule Bench do
-  def main(args) do
-    {image_path, iterations} = parse_args(args)
+  @moduledoc """
+  Elixir image benchmark runner.
 
-    case StbImage.read_file(image_path) do
-      {:ok, img} ->
-        img_dir = Path.dirname(image_path)
-        output_dir = Path.join([img_dir, "..", "output"])
-        File.mkdir_p!(output_dir)
+  Usage: mix run -e 'Bench.main(["<image>", "<iterations>", "<output_dir>"])'
 
-        {height, width, channels} = img.shape
-        tensor = StbImage.to_nx(img)
+  Follows the shared runner contract (see ../README.md): the image is loaded
+  as 8-bit RGB, each variant gets @warmup untimed runs, and one JSON line per
+  variant is written to stdout with the raw per-iteration times in
+  nanoseconds. Data is immutable on the BEAM, so every variant allocates its
+  result and no per-iteration copy is needed.
+  """
 
-        benchmarks = [
-          {"nx-invert", &invert_nx/1},
-          {"elixir-manual", fn t -> invert_manual(t, height, width, channels) end}
-        ]
+  @warmup 3
 
-        header =
-          :io_lib.format("~-20s ~12s ~12s ~12s ~12s ~12s ~12s", [
-            "slug", "mean", "median", "std_dev", "min", "max", "total"
-          ])
-          |> IO.iodata_to_binary()
+  def main([image_path, iterations_arg, output_dir | _]) do
+    iterations =
+      case Integer.parse(iterations_arg) do
+        {n, ""} when n >= 1 -> n
+        _ -> fail("iterations must be an integer >= 1", 2)
+      end
 
-        IO.puts(header)
-        IO.puts(String.duplicate("-", String.length(header)))
+    img =
+      case StbImage.read_file(image_path, channels: 3) do
+        {:ok, img} -> img
+        {:error, reason} -> fail("Failed to load image: #{inspect(reason)}", 1)
+      end
 
-        Enum.each(benchmarks, fn {slug, fun} ->
-          {stats, result_tensor} = run_bench(fun, tensor, iterations)
+    File.mkdir_p!(output_dir)
+    {height, width, 3} = img.shape
 
-          # Save output image
-          result_img = StbImage.from_nx(result_tensor)
-          out_path = Path.join(output_dir, "#{slug}.png")
-          StbImage.write_file!(result_img, out_path)
+    # Each variant gets its input in its natural representation, prepared
+    # outside the timer: an Nx tensor or a raw binary.
+    variants = [
+      {"nx-invert", "Nx.subtract(255, tensor)", StbImage.to_nx(img), &invert_nx/1,
+       &StbImage.from_nx/1},
+      {"elixir-manual", "binary comprehension", img.data, &invert_binary/1,
+       fn binary -> %{img | data: binary} end}
+    ]
 
-          :io.format("~-20s ~12.6f ~12.6f ~12.6f ~12.6f ~12.6f ~12.6f~n", [
-            slug,
-            stats.mean,
-            stats.median,
-            stats.std_dev,
-            stats.min,
-            stats.max,
-            stats.total
-          ])
-        end)
+    Enum.each(variants, fn {slug, library, input, fun, to_image} ->
+      for _ <- 1..@warmup, do: fun.(input)
 
-      {:error, reason} ->
-        IO.puts(:stderr, "Failed to load image: #{inspect(reason)}")
-        System.halt(1)
-    end
+      {times, result} = run_bench(fun, input, iterations)
+      StbImage.write_file!(to_image.(result), Path.join(output_dir, "#{slug}.png"))
+
+      IO.puts(
+        ~s({"language":"elixir","task":"invert","slug":"#{slug}","library":"#{library}",) <>
+          ~s("mode":"allocating","width":#{width},"height":#{height},"channels":3,) <>
+          ~s("iterations":#{iterations},"warmup":#{@warmup},) <>
+          ~s("times_ns":[#{Enum.join(times, ",")}]})
+      )
+    end)
   end
 
-  defp parse_args(args) do
-    image_path = Enum.at(args, 0, "../images/lenna.png")
-    iterations = Enum.at(args, 1, "101") |> String.to_integer()
-    {image_path, iterations}
+  def main(_args) do
+    fail("usage: Bench.main([image, iterations, output_dir])", 2)
+  end
+
+  defp fail(message, code) do
+    IO.puts(:stderr, message)
+    System.halt(code)
   end
 
   defp invert_nx(tensor) do
     Nx.subtract(255, tensor)
   end
 
-  defp invert_manual(tensor, height, width, channels) do
-    binary = Nx.to_binary(tensor)
-
-    inverted =
-      for <<byte <- binary>>, into: <<>> do
-        <<255 - byte>>
-      end
-
-    Nx.from_binary(inverted, :u8)
-    |> Nx.reshape({height, width, channels})
+  defp invert_binary(binary) do
+    for <<byte <- binary>>, into: <<>>, do: <<255 - byte>>
   end
 
-  defp run_bench(fun, tensor, iterations) do
-    results =
-      Enum.map(1..iterations, fn _ ->
+  defp run_bench(fun, input, iterations) do
+    {times, result} =
+      Enum.reduce(1..iterations, {[], nil}, fn _, {times, _} ->
         start = System.monotonic_time(:nanosecond)
-        result = fun.(tensor)
-        elapsed = (System.monotonic_time(:nanosecond) - start) / 1_000_000_000
-        {elapsed, result}
+        result = fun.(input)
+        elapsed = System.monotonic_time(:nanosecond) - start
+        {[elapsed | times], result}
       end)
 
-    times = Enum.map(results, &elem(&1, 0))
-    last_result = results |> List.last() |> elem(1)
-
-    {compute_stats(times), last_result}
-  end
-
-  defp compute_stats(times) do
-    sorted = Enum.sort(times)
-    n = length(sorted)
-    total = Enum.sum(sorted)
-    mean = total / n
-    median = Enum.at(sorted, div(n, 2))
-    min_val = List.first(sorted)
-    max_val = List.last(sorted)
-
-    std_dev =
-      if n > 1 do
-        variance =
-          sorted
-          |> Enum.map(fn t -> (t - mean) * (t - mean) end)
-          |> Enum.sum()
-          |> Kernel./(n - 1)
-
-        :math.sqrt(variance)
-      else
-        0.0
-      end
-
-    %{
-      mean: mean,
-      median: median,
-      std_dev: std_dev,
-      min: min_val,
-      max: max_val,
-      total: total
-    }
+    {Enum.reverse(times), result}
   end
 end

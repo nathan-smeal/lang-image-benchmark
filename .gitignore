@@ -42,6 +42,7 @@ haskell/dist-newstyle/
 
 # Benchmark output
 output/
+results/
 
 # Images (track only source images)
 *.png

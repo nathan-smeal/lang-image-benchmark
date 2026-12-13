@@ -4,7 +4,7 @@ from pathlib import Path
 
 from benchmarks.runner import run_single
 from benchmarks.types import BenchmarkConfig
-from benchmarks.output import to_json, to_csv, to_table
+from benchmarks.output import to_jsonl, to_csv, to_table
 from implementations import ALL_IMPLEMENTATIONS
 
 
@@ -14,25 +14,29 @@ def main():
                         help="Path to input image")
     parser.add_argument("-n", "--iterations", type=int, default=101,
                         help="Number of iterations per benchmark")
-    parser.add_argument("--include-native", action="store_true",
+    parser.add_argument("--include-slow", "--include-native", dest="include_slow",
+                        action="store_true",
                         help="Include slow pure-Python implementations")
     parser.add_argument("--task", default=None,
                         help="Filter to a specific task (e.g. 'invert')")
     parser.add_argument("--impl", default=None,
                         help="Filter to a specific implementation slug")
-    parser.add_argument("--format", choices=["table", "json", "csv"], default="table",
-                        help="Output format")
+    parser.add_argument("--format", choices=["table", "jsonl", "csv"], default="table",
+                        help="Output format (jsonl is the cross-language runner contract)")
     parser.add_argument("--output-dir", default=str(Path(__file__).resolve().parent.parent / "output"),
                         help="Directory for output images")
     args = parser.parse_args()
 
     impls = ALL_IMPLEMENTATIONS
-    if not args.include_native:
-        impls = [i for i in impls if i.slug != "naive-invert"]
+    if not args.include_slow and not args.impl:
+        impls = [i for i in impls if not i.slow]
     if args.task:
         impls = [i for i in impls if i.task == args.task]
     if args.impl:
         impls = [i for i in impls if i.slug == args.impl]
+
+    if args.iterations < 1:
+        parser.error("iterations must be >= 1")
 
     if not impls:
         print("No implementations match the given filters.", file=sys.stderr)
@@ -50,8 +54,8 @@ def main():
         result = run_single(impl, config)
         results.append(result)
 
-    if args.format == "json":
-        print(to_json(results))
+    if args.format == "jsonl":
+        print(to_jsonl(results))
     elif args.format == "csv":
         print(to_csv(results))
     else:

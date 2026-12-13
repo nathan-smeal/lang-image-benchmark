@@ -1,25 +1,29 @@
 # C# Image Benchmarks
 
-## Implementation
+## Variants
 
-| Slug | Library | Description |
-|------|---------|-------------|
-| emgucv-invert | EmguCV | `Image.Not()` bitwise inversion |
+| Slug | Mode | Description |
+|------|------|-------------|
+| emgucv-invert | allocating | EmguCV `Image.Not()` |
+| emgucv-inplace | in-place | EmguCV `CvInvoke.BitwiseNot(img, img)` |
+| csharp-span | in-place | Manual `Span<byte>` loop over the image buffer |
 
 ## Setup
 
 ```bash
-dotnet restore
+dotnet build -c Release
 ```
 
 ## Usage
 
 ```bash
-# Default: ../images/lenna.png, 101 iterations
-dotnet run
-
-# Custom image and iteration count
-dotnet run -- ../images/lenna.png 5
+dotnet run -c Release -- <image> <iterations> <output_dir>
+dotnet run -c Release -- ../images/lenna.png 101 ../output/lenna
 ```
 
-Output is a table matching the Python benchmark format.
+Prints one JSON line per variant (raw timings in nanoseconds) and writes
+`<output_dir>/<slug>.png`. See the runner contract in the top-level README;
+`../run_all.sh` turns the JSON into a verified report.
+
+On Linux, EmguCV's native library needs `libgeotiff5` and `libopengl0`
+(Ubuntu 24.04 package names).

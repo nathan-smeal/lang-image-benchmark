@@ -1,12 +1,19 @@
-CC = gcc
-CFLAGS = -O2 -Wall -Wextra
+CC ?= gcc
+# Portable optimised build by default. -O3 matters: at -O2 the invert loop is
+# not fully vectorised and runs roughly 10x slower.
+# Pass NATIVE=1 to also tune for the build machine's CPU.
+CFLAGS = -O3 -Wall -Wextra
+ifeq ($(NATIVE),1)
+CFLAGS += -march=native
+endif
 TARGET = c_bench
 
+# stb is pinned to a fixed commit so builds are reproducible.
+STB_COMMIT = 21866938dc8288aec83f31bb02e655a0d3847cd7
 STB_DIR = stb
 STB_IMAGE = $(STB_DIR)/stb_image.h
 STB_IMAGE_WRITE = $(STB_DIR)/stb_image_write.h
-
-STB_URL_BASE = https://raw.githubusercontent.com/nothings/stb/master
+STB_URL_BASE = https://raw.githubusercontent.com/nothings/stb/$(STB_COMMIT)
 
 .PHONY: all clean
 
@@ -16,10 +23,10 @@ $(STB_DIR):
 	mkdir -p $(STB_DIR)
 
 $(STB_IMAGE): | $(STB_DIR)
-	curl -sL $(STB_URL_BASE)/stb_image.h -o $@
+	curl -fsSL $(STB_URL_BASE)/stb_image.h -o $@
 
 $(STB_IMAGE_WRITE): | $(STB_DIR)
-	curl -sL $(STB_URL_BASE)/stb_image_write.h -o $@
+	curl -fsSL $(STB_URL_BASE)/stb_image_write.h -o $@
 
 $(TARGET): main.c $(STB_IMAGE) $(STB_IMAGE_WRITE)
 	$(CC) $(CFLAGS) -I$(STB_DIR) -o $@ main.c -lm

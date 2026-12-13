@@ -1,3 +1,11 @@
+// C++ image benchmark runner.
+//
+// Usage: cpp_bench <image> <iterations> <output_dir>
+//
+// Follows the shared runner contract (see ../README.md): the image is loaded
+// as 8-bit RGB, each variant gets WARMUP untimed runs, every timed run starts
+// from a fresh copy made outside the timer, and one JSON line per variant is
+// written to stdout with the raw per-iteration times in nanoseconds.
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -5,133 +13,110 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <vector>
 
-struct Stats {
-    double mean;
-    double median;
-    double std_dev;
-    double min;
-    double max;
-    double total;
-};
+namespace {
 
-Stats compute_stats(std::vector<double>& times) {
-    std::sort(times.begin(), times.end());
-    int n = static_cast<int>(times.size());
+constexpr int kWarmup = 3;
+constexpr int kChannels = 3;
 
-    Stats s{};
-    s.total = 0.0;
-    for (double t : times) s.total += t;
-    s.mean = s.total / n;
-    s.median = times[n / 2];
-    s.min = times[0];
-    s.max = times[n - 1];
-
-    if (n > 1) {
-        double sum_sq = 0.0;
-        for (double t : times) {
-            double diff = t - s.mean;
-            sum_sq += diff * diff;
-        }
-        s.std_dev = std::sqrt(sum_sq / (n - 1));
-    } else {
-        s.std_dev = 0.0;
-    }
-
-    return s;
-}
-
-void invert_transform(unsigned char* pixels, int size) {
+void invert_transform(unsigned char* pixels, std::size_t size) {
     std::transform(pixels, pixels + size, pixels,
                    [](unsigned char c) { return static_cast<unsigned char>(255 - c); });
 }
 
-void invert_manual(unsigned char* pixels, int size) {
-    for (int i = 0; i < size; i++) {
+void invert_manual(unsigned char* pixels, std::size_t size) {
+    for (std::size_t i = 0; i < size; i++) {
         pixels[i] = 255 - pixels[i];
     }
 }
 
 struct Benchmark {
     const char* slug;
-    void (*fn)(unsigned char*, int);
+    const char* library;
+    void (*fn)(unsigned char*, std::size_t);
 };
 
-int main(int argc, char* argv[]) {
-    const char* image_path = argc > 1 ? argv[1] : "../images/lenna.png";
-    int iterations = argc > 2 ? std::atoi(argv[2]) : 101;
+}  // namespace
 
-    int width, height, channels;
-    unsigned char* original = stbi_load(image_path, &width, &height, &channels, 0);
+int main(int argc, char* argv[]) {
+    if (argc < 4) {
+        std::fprintf(stderr, "usage: %s <image> <iterations> <output_dir>\n", argv[0]);
+        return 2;
+    }
+    const char* image_path = argv[1];
+    int iterations = std::atoi(argv[2]);
+    std::string output_dir = argv[3];
+    if (iterations < 1) {
+        std::fprintf(stderr, "iterations must be >= 1\n");
+        return 2;
+    }
+
+    int width, height, file_channels;
+    unsigned char* original =
+        stbi_load(image_path, &width, &height, &file_channels, kChannels);
     if (!original) {
-        fprintf(stderr, "Failed to load image: %s\n", image_path);
+        std::fprintf(stderr, "Failed to load image: %s\n", image_path);
+        return 1;
+    }
+    std::size_t size = static_cast<std::size_t>(width) * height * kChannels;
+
+    std::error_code ec;
+    std::filesystem::create_directories(output_dir, ec);
+    if (ec) {
+        std::fprintf(stderr, "Failed to create output directory: %s\n", output_dir.c_str());
         return 1;
     }
 
-    int size = width * height * channels;
-
-    /* Derive output directory from image path */
-    std::string img_path_str(image_path);
-    std::string output_dir;
-    size_t last_slash = img_path_str.find_last_of('/');
-    if (last_slash != std::string::npos) {
-        output_dir = img_path_str.substr(0, last_slash) + "/../output";
-    } else {
-        output_dir = "../output";
-    }
-
-    /* Create output directory */
-    std::string mkdir_cmd = "mkdir -p " + output_dir;
-    if (system(mkdir_cmd.c_str()) != 0) {
-        fprintf(stderr, "Failed to create output directory\n");
-    }
-
-    Benchmark benchmarks[] = {
-        {"cpp-transform", invert_transform},
-        {"cpp-manual",    invert_manual},
+    const Benchmark benchmarks[] = {
+        {"cpp-transform", "std::transform", invert_transform},
+        {"cpp-manual", "manual byte loop", invert_manual},
     };
 
-    char header[256];
-    snprintf(header, sizeof(header),
-             "%-20s %12s %12s %12s %12s %12s %12s",
-             "slug", "mean", "median", "std_dev", "min", "max", "total");
-    printf("%s\n", header);
-    int header_len = static_cast<int>(strlen(header));
-    for (int i = 0; i < header_len; i++) putchar('-');
-    putchar('\n');
-
-    auto* working = new unsigned char[size];
+    std::vector<unsigned char> working(size);
+    using clock = std::chrono::steady_clock;
 
     for (const auto& bench : benchmarks) {
-        std::vector<double> times;
+        std::vector<std::int64_t> times;
         times.reserve(iterations);
 
+        for (int i = 0; i < kWarmup; i++) {
+            std::memcpy(working.data(), original, size);
+            bench.fn(working.data(), size);
+        }
         for (int i = 0; i < iterations; i++) {
-            std::memcpy(working, original, size);
-            auto start = std::chrono::high_resolution_clock::now();
-            bench.fn(working, size);
-            auto end = std::chrono::high_resolution_clock::now();
-            double elapsed = std::chrono::duration<double>(end - start).count();
-            times.push_back(elapsed);
+            std::memcpy(working.data(), original, size);
+            auto start = clock::now();
+            bench.fn(working.data(), size);
+            auto end = clock::now();
+            times.push_back(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count());
         }
 
         std::string out_path = output_dir + "/" + bench.slug + ".png";
-        stbi_write_png(out_path.c_str(), width, height, channels, working, width * channels);
+        if (!stbi_write_png(out_path.c_str(), width, height, kChannels, working.data(),
+                            width * kChannels)) {
+            std::fprintf(stderr, "Failed to write %s\n", out_path.c_str());
+            return 1;
+        }
 
-        Stats stats = compute_stats(times);
-        printf("%-20s %12.6f %12.6f %12.6f %12.6f %12.6f %12.6f\n",
-               bench.slug,
-               stats.mean, stats.median, stats.std_dev,
-               stats.min, stats.max, stats.total);
+        std::printf("{\"language\":\"cpp\",\"task\":\"invert\",\"slug\":\"%s\","
+                    "\"library\":\"%s\",\"mode\":\"in-place\",\"width\":%d,\"height\":%d,"
+                    "\"channels\":%d,\"iterations\":%d,\"warmup\":%d,\"times_ns\":[",
+                    bench.slug, bench.library, width, height, kChannels, iterations, kWarmup);
+        for (std::size_t i = 0; i < times.size(); i++) {
+            std::printf(i ? ",%lld" : "%lld", static_cast<long long>(times[i]));
+        }
+        std::printf("]}\n");
     }
 
-    delete[] working;
     stbi_image_free(original);
     return 0;
 }

@@ -1,15 +1,13 @@
 # Elixir Image Benchmarks
 
-## Implementations
+## Variants
 
-| Slug | Library | Description |
-|------|---------|-------------|
-| nx-invert | Nx | `Nx.subtract(255, tensor)` tensor operation |
-| elixir-manual | binary comprehension | `for <<byte <- binary>>` byte-level inversion |
+| Slug | Mode | Description |
+|------|------|-------------|
+| nx-invert | allocating | `Nx.subtract(255, tensor)` |
+| elixir-manual | allocating | `for <<byte <- binary>>` binary comprehension |
 
 ## Setup
-
-Requires Elixir and OTP:
 
 ```bash
 mix deps.get
@@ -18,11 +16,13 @@ mix deps.get
 ## Usage
 
 ```bash
-# Default: ../images/lenna.png, 101 iterations
-mix run -e 'Bench.main([])'
-
-# Custom image and iteration count
-mix run -e 'Bench.main(["../images/lenna.png", "5"])'
+mix run -e 'Bench.main(System.argv())' -- <image> <iterations> <output_dir>
+mix run -e 'Bench.main(System.argv())' -- ../images/lenna.png 101 ../output/lenna
 ```
 
-Output is a table matching the Python benchmark format.
+Prints one JSON line per variant (raw timings in nanoseconds) and writes
+`<output_dir>/<slug>.png`. See the runner contract in the top-level README;
+`../run_all.sh` turns the JSON into a verified report.
+
+Nx runs on its default pure-Elixir backend here; no native backend (EXLA,
+Torchx) is configured.

@@ -1,218 +1,175 @@
 # lang-image-benchmark
 
-Cross-language benchmark suite for common image processing operations.
+Cross-language benchmark suite for common image processing operations. Every
+language runs the same task on the same image under the same rules, every
+output image is checked against a reference, and one script produces a
+combined report.
 
 ## Languages
 
-| Language | Directory | Implementations |
-|----------|-----------|-----------------|
-| Python | `python/` | NumPy, OpenCV, Pillow, Numba, pure Python |
-| C# | `csharp/` | EmguCV |
-| Rust | `rust/` | image crate (built-in invert, manual pixel loop) |
-| C | `c/` | stb_image (manual byte loop) |
-| C++ | `cpp/` | stb_image (std::transform, manual loop) |
-| Haskell | `haskell/` | JuicyPixels (pixelMap, STVector) |
-| Elixir | `elixir/` | Nx (tensor op, binary comprehension) |
+| Language | Directory | Variants |
+|----------|-----------|----------|
+| Python | `python/` | NumPy, OpenCV (two ways), Pillow, Numba, pure Python (opt-in) |
+| C# | `csharp/` | EmguCV (allocating and in-place), manual `Span<byte>` loop |
+| Rust | `rust/` | `image` crate built-in, `image` crate pixel loop, raw byte loop |
+| C | `c/` | manual byte loop (stb_image for I/O) |
+| C++ | `cpp/` | `std::transform`, manual byte loop (stb_image for I/O) |
+| Haskell | `haskell/` | JuicyPixels `pixelMap`, mutable vector loop |
+| Elixir | `elixir/` | Nx tensor op, binary comprehension |
 
 ## Tasks
 
-- **invert** -- bitwise image inversion (255 - pixel)
+- **invert**: `255 - value` on every channel of an 8-bit RGB image
+
+## Quick start
+
+```bash
+pip install -e python/                 # Python runner and the report tool
+python tools/make_test_images.py       # optional: 1080p and 4K test images
+./run_all.sh                           # build, run, verify, report
+```
+
+`run_all.sh` builds each language whose toolchain is installed, skips the
+rest, and writes:
+
+- `results/report.md`: ranked tables per image, with a pass/fail check per variant
+- `results/results.json`: the same data for tooling
+- `results/raw/<image>/<language>.jsonl`: raw per-iteration timings
+- `results/logs/`: build and run logs
+- `output/<image>/<variant>.png`: the image each variant produced
+
+It exits non-zero if any variant's output differs from the reference.
+
+Options:
+
+```bash
+./run_all.sh 31                              # iterations per variant (default 101)
+LANGS="rust c cpp" ./run_all.sh              # only some languages
+IMAGES="images/lenna.png my.png" ./run_all.sh
+NATIVE=1 ./run_all.sh                        # tune C, C++ and Rust for this CPU
+PYTHON=/path/to/python ./run_all.sh          # pick the Python interpreter
+```
+
+## How to read the results
+
+- **Default flags are portable.** C and C++ build with `-O3`, Rust with
+  `--release` plus LTO. `NATIVE=1` adds `-march=native` /
+  `-C target-cpu=native`. Flags matter a great deal: at `-O2` the C loop is
+  about 10x slower, and Rust's `image-manual` is about 6x faster with
+  `NATIVE=1` on the 220x220 image.
+- **`mode` matters.** `in-place` variants overwrite their input; `allocating`
+  variants return a new image and pay for the allocation inside the timer.
+  Each variant uses whichever is natural for its library, and the report
+  labels it.
+- **Small images flatter everyone.** `images/lenna.png` is 220x220 and fits in
+  CPU cache. Generate the larger images for numbers that reflect memory
+  bandwidth too.
+- **JIT runtimes get only 3 warmup calls.** C# code that the JIT has not yet
+  fully optimised is part of what gets measured in early iterations; the
+  report uses the median to limit the effect.
+
+## Example results
+
+1920x1080 synthetic image, 101 iterations, default (portable) flags.
+
+- CPU: Intel(R) Xeon(R) Processor (4 logical cores)
+- Toolchains: python `Python 3.13.18`, gcc `gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0`, g++ `g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0`, rustc `rustc 1.97.0 (2d8144b78 2026-07-07)`, dotnet `8.0.134`, ghc `9.4.7`, elixir `1.14.0`
+
+| # | language | variant | how | mode | median | min | p95 | MP/s | vs fastest | output |
+|--:|---|---|---|---|--:|--:|--:|--:|--:|---|
+| 1 | python | `cv2-bitwise` | cv2.bitwise_not | allocating | 187.64 µs | 172.72 µs | 222.71 µs | 11,051 | 1.0x | PASS |
+| 2 | c | `c-invert` | manual byte loop | in-place | 208.80 µs | 201.83 µs | 247.37 µs | 9,931 | 1.1x | PASS |
+| 3 | python | `cv2-absdiff` | cv2.absdiff(img, 255) | allocating | 235.16 µs | 210.19 µs | 270.98 µs | 8,818 | 1.3x | PASS |
+| 4 | csharp | `emgucv-inplace` | EmguCV CvInvoke.BitwiseNot(img, img) | in-place | 253.97 µs | 209.21 µs | 390.16 µs | 8,165 | 1.4x | PASS |
+| 5 | cpp | `cpp-transform` | std::transform | in-place | 267.47 µs | 257.67 µs | 319.35 µs | 7,753 | 1.4x | PASS |
+| 6 | cpp | `cpp-manual` | manual byte loop | in-place | 268.74 µs | 257.40 µs | 314.55 µs | 7,716 | 1.4x | PASS |
+| 7 | rust | `rust-bytes` | manual byte loop | in-place | 281.74 µs | 275.86 µs | 328.49 µs | 7,360 | 1.5x | PASS |
+| 8 | python | `numpy-invert` | numpy.invert (bitwise NOT) | allocating | 450.60 µs | 415.73 µs | 470.08 µs | 4,602 | 2.4x | PASS |
+| 9 | python | `pillow-invert` | PIL ImageChops.invert | allocating | 601.07 µs | 556.54 µs | 668.19 µs | 3,450 | 3.2x | PASS |
+| 10 | rust | `image-manual` | image crate pixels_mut loop | in-place | 767.46 µs | 709.86 µs | 814.51 µs | 2,702 | 4.1x | PASS |
+| 11 | csharp | `emgucv-invert` | EmguCV Image.Not() | allocating | 1.11 ms | 716.57 µs | 1.98 ms | 1,872 | 5.9x | PASS |
+| 12 | rust | `image-invert` | image crate imageops::invert | in-place | 1.97 ms | 1.81 ms | 2.05 ms | 1,054 | 10.5x | PASS |
+| 13 | python | `numba-invert` | Numba JIT-compiled triple loop | in-place | 2.26 ms | 2.22 ms | 2.33 ms | 916 | 12.1x | PASS |
+| 14 | csharp | `csharp-span` | manual Span<byte> loop | in-place | 3.09 ms | 2.68 ms | 4.03 ms | 671 | 16.5x | PASS |
+| 15 | haskell | `haskell-manual` | manual byte loop (ST vector) | allocating | 5.86 ms | 3.85 ms | 6.12 ms | 354 | 31.2x | PASS |
+| 16 | haskell | `juicypixels-invert` | JuicyPixels pixelMap | allocating | 23.85 ms | 22.36 ms | 25.25 ms | 87 | 127.1x | PASS |
+
+Haskell was built with `ghc -O2` directly for this table rather than through
+cabal. Elixir is not shown because its packages could not be downloaded on the
+machine that produced it.
+
+## Runner contract
+
+Each language has one runner program:
+
+```
+<runner> <image> <iterations> <output_dir>
+```
+
+It must:
+
+1. Load the image as 8-bit RGB (3 channels), dropping alpha if present.
+2. For each variant, do 3 untimed warmup calls, then `<iterations>` timed calls.
+3. Give each call a fresh copy of the image, made outside the timer.
+4. Time only the operation, with a monotonic clock.
+5. Save the last result as `<output_dir>/<slug>.png`.
+6. Print one JSON object per variant, on one line, to stdout:
+
+```json
+{"language":"c","task":"invert","slug":"c-invert","library":"manual byte loop",
+ "mode":"in-place","width":220,"height":220,"channels":3,
+ "iterations":101,"warmup":3,"times_ns":[2301,2298]}
+```
+
+Statistics are computed in one place (`tools/report.py`), so they are identical
+for every language. To add a language, write a runner that follows this
+contract and add a build line and a run line to `run_all.sh`. To add a task,
+add its reference to `REFERENCES` in `tools/report.py`.
 
 ## Prerequisites
 
-- [Conda](https://docs.conda.io/en/latest/miniconda.html) (Miniconda or Anaconda)
-- [.NET 8 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/8.0)
-- [Rust toolchain](https://rustup.rs/) (rustc + cargo)
-- `gcc` (C compiler)
-- `g++` (C++ compiler)
-- [GHC](https://www.haskell.org/ghcup/) and cabal (Haskell)
-- [Elixir](https://elixir-lang.org/install.html) and OTP
+Only Python is required; other languages are skipped when their toolchain is
+missing.
 
-## Setup
+- Python 3.10+
+- [.NET 8 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/8.0). On
+  Linux, EmguCV's native library also needs `libgeotiff5` and `libopengl0`
+  (Ubuntu 24.04 package names).
+- [Rust toolchain](https://rustup.rs/)
+- `gcc`, `g++`, `make`, `curl`
+- [GHC and cabal](https://www.haskell.org/ghcup/)
+- [Elixir](https://elixir-lang.org/install.html) and OTP, with a C
+  compiler for the `stb_image` NIF
 
-### Python
-
-Create the conda environment and install dependencies:
-
-```bash
-conda create -n image-bench python=3.10 -y
-conda activate image-bench
-pip install -e python/
-```
-
-### C#
-
-Restore NuGet packages (also happens automatically on first `dotnet run`):
+## Running one language
 
 ```bash
-dotnet restore csharp/
+python python/run.py -n 101                        # table; see python/README.md
+make -C c && ./c/c_bench images/lenna.png 101 output/lenna
+make -C cpp && ./cpp/cpp_bench images/lenna.png 101 output/lenna
+cargo run --release --manifest-path rust/Cargo.toml -- images/lenna.png 101 output/lenna
+dotnet run -c Release --project csharp/ -- images/lenna.png 101 output/lenna
+(cd haskell && cabal run -v0 bench -- ../images/lenna.png 101 ../output/lenna)
+(cd elixir && mix deps.get && mix run -e 'Bench.main(System.argv())' -- ../images/lenna.png 101 ../output/lenna)
 ```
 
-### Rust
+All of these except the Python table print JSON lines.
 
-Build in release mode:
-
-```bash
-cargo build --release --manifest-path rust/Cargo.toml
-```
-
-### C
-
-Downloads stb headers automatically and compiles:
-
-```bash
-make -C c/
-```
-
-### C++
-
-Downloads stb headers automatically and compiles:
-
-```bash
-make -C cpp/
-```
-
-### Haskell
-
-Build with cabal:
-
-```bash
-cd haskell && cabal build && cd ..
-```
-
-### Elixir
-
-Fetch dependencies:
-
-```bash
-cd elixir && mix deps.get && cd ..
-```
-
-## Quick Start
-
-### Run All Benchmarks
-
-```bash
-./run_all.sh          # default 101 iterations
-./run_all.sh 5        # custom iteration count
-```
-
-### Python Only
-
-```bash
-conda activate image-bench
-python python/run.py --format table -n 101
-```
-
-### C# Only
-
-```bash
-dotnet run --project csharp/ -- images/lenna.png 101
-```
-
-### Rust Only
-
-```bash
-cargo run --release --manifest-path rust/Cargo.toml -- images/lenna.png 101
-```
-
-### C Only
-
-```bash
-./c/c_bench images/lenna.png 101
-```
-
-### C++ Only
-
-```bash
-./cpp/cpp_bench images/lenna.png 101
-```
-
-### Haskell Only
-
-```bash
-cabal run --project-dir=haskell -- images/lenna.png 101
-```
-
-### Elixir Only
-
-```bash
-cd elixir && mix run -e 'Bench.main(["../images/lenna.png", "101"])'
-```
-
-## Output
-
-All runners produce a table with the same columns (times in seconds):
+## Project structure
 
 ```
-slug                         mean       median      std_dev          min          max        total
---------------------------------------------------------------------------------------------------
-numpy-invert             0.000006     0.000004     0.000007     0.000004     0.000074     0.000561
-```
-
-Python also supports `--format json` and `--format csv`. Result images are saved to `output/` for visual verification.
-
-## Example Results
-
-Test image: `images/lenna.png` (512x512 RGB), 101 iterations, Ubuntu 20.04 on WSL2.
-
-### Python
-
-```
-slug                         mean       median      std_dev          min          max        total
---------------------------------------------------------------------------------------------------
-numpy-invert             0.000006     0.000004     0.000007     0.000004     0.000074     0.000561
-cv2-bitwise              0.000015     0.000013     0.000007     0.000011     0.000064     0.001467
-cv2-absdiff              0.000016     0.000015     0.000005     0.000013     0.000058     0.001634
-pillow-invert            0.000302     0.000309     0.000037     0.000233     0.000442     0.030453
-numba-invert             0.000124     0.000136     0.000029     0.000065     0.000178     0.012496
-```
-
-### C#
-
-```
-slug                         mean       median      std_dev          min          max        total
---------------------------------------------------------------------------------------------------
-emgucv-invert            0.000090     0.000076     0.000072     0.000027     0.000545     0.009070
-```
-
-### Rust
-
-```
-slug                         mean       median      std_dev          min          max        total
---------------------------------------------------------------------------------------------------
-image-invert             0.000081     0.000073     0.000018     0.000067     0.000127     0.008213
-image-manual             0.000044     0.000046     0.000010     0.000022     0.000062     0.004420
-```
-
-All times are in seconds.
-
-## Project Structure
-
-```
-├── run_all.sh                # Run all benchmarks
-├── images/lenna.png          # Shared test image
-├── python/
-│   ├── run.py                # CLI entrypoint
-│   ├── benchmarks/           # Runner, types, output formatters
-│   └── implementations/      # One file per library
-├── csharp/
-│   ├── Program.cs            # CLI entrypoint
-│   └── csharp_bench.csproj
-├── rust/
-│   ├── src/main.rs           # CLI entrypoint
-│   └── Cargo.toml
-├── c/
-│   ├── main.c                # CLI entrypoint
-│   └── Makefile
-├── cpp/
-│   ├── main.cpp              # CLI entrypoint
-│   └── Makefile
-├── haskell/
-│   ├── app/Main.hs           # CLI entrypoint
-│   └── bench.cabal
-├── elixir/
-│   ├── lib/bench.ex          # CLI entrypoint (mix run)
-│   └── mix.exs
-└── output/                   # Generated result images (gitignored)
+├── run_all.sh                # Build, run, verify, report
+├── tools/
+│   ├── report.py             # Statistics, output verification, report
+│   └── make_test_images.py   # Generates 1080p and 4K synthetic images
+├── images/lenna.png          # Small tracked sample image
+├── python/                   # run.py, benchmarks/, implementations/
+├── csharp/                   # Program.cs
+├── rust/                     # src/main.rs
+├── c/                        # main.c
+├── cpp/                      # main.cpp
+├── haskell/                  # app/Main.hs
+├── elixir/                   # lib/bench.ex
+├── output/                   # Result images (gitignored)
+└── results/                  # Reports and raw timings (gitignored)
 ```

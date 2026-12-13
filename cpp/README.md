@@ -1,28 +1,26 @@
 # C++ Image Benchmarks
 
-## Implementations
+## Variants
 
-| Slug | Library | Description |
-|------|---------|-------------|
-| cpp-transform | stb_image | `std::transform` with lambda `255 - c` |
-| cpp-manual | manual loop | Raw pointer loop with `255 - pixel` |
+| Slug | Mode | Description |
+|------|------|-------------|
+| cpp-transform | in-place | `std::transform` with a lambda |
+| cpp-manual | in-place | Manual byte loop |
 
 ## Setup
 
 ```bash
-make
+make            # -O3, C++17; downloads stb headers at a pinned commit
+make NATIVE=1   # also tune for this CPU
 ```
-
-This downloads the stb header-only libraries automatically and compiles `cpp_bench`.
 
 ## Usage
 
 ```bash
-# Default: ../images/lenna.png, 101 iterations
-./cpp_bench
-
-# Custom image and iteration count
-./cpp_bench ../images/lenna.png 5
+./cpp_bench <image> <iterations> <output_dir>
+./cpp_bench ../images/lenna.png 101 ../output/lenna
 ```
 
-Output is a table matching the Python benchmark format.
+Prints one JSON line per variant (raw timings in nanoseconds) and writes
+`<output_dir>/<slug>.png`. See the runner contract in the top-level README;
+`../run_all.sh` turns the JSON into a verified report.

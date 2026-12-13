@@ -6,14 +6,14 @@
 
 ## Implementations
 
-| Slug | Library | Description |
-|------|---------|-------------|
-| numpy-invert | NumPy | `numpy.invert` (bitwise NOT) |
-| cv2-bitwise | OpenCV | `cv2.bitwise_not` |
-| cv2-absdiff | OpenCV | `cv2.absdiff(img, 255)` |
-| pillow-invert | Pillow | `ImageChops.invert` |
-| numba-invert | Numba | JIT-compiled triple loop |
-| naive-invert | Pure Python | Triple loop (very slow, opt-in) |
+| Slug | Library | Mode | Description |
+|------|---------|------|-------------|
+| numpy-invert | NumPy | allocating | `numpy.invert` (bitwise NOT) |
+| cv2-bitwise | OpenCV | allocating | `cv2.bitwise_not` |
+| cv2-absdiff | OpenCV | allocating | `cv2.absdiff(img, 255)` |
+| pillow-invert | Pillow | allocating | `ImageChops.invert` |
+| numba-invert | Numba | in-place | JIT-compiled triple loop |
+| naive-invert | Pure Python | in-place | Triple loop (very slow, opt-in) |
 
 ## Setup
 
@@ -24,15 +24,18 @@ pip install -e .
 ## Usage
 
 ```bash
-# Default: table output, 101 iterations
+# Table (times in microseconds), 101 iterations
 python run.py
 
-# JSON output, 5 iterations
-python run.py --format json -n 5
+# JSON lines, the format ../run_all.sh consumes
+python run.py --format jsonl -n 5
 
-# Include the slow pure-Python implementation
-python run.py --include-native -n 1
+# Include the slow pure-Python variant
+python run.py --include-slow -n 3
 
-# Run only a specific implementation
-python run.py --impl numba-invert -n 50
+# Run one variant on another image
+python run.py --impl numba-invert --image ../images/synthetic_1920x1080.png
 ```
+
+Result images go to `../output/` unless `--output-dir` is given. Run
+`../run_all.sh` for a report that also verifies them.

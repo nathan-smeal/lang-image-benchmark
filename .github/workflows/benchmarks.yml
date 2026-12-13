@@ -1,0 +1,39 @@
+name: benchmarks
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  verify:
+    # Builds the runners, runs a short benchmark and fails if any variant
+    # produces an output image that differs from the reference. Timings from
+    # shared CI machines are noisy; treat them as a smoke test only.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1
+          pip install -e python/
+      - name: Generate test image
+        run: python tools/make_test_images.py 1920x1080
+      - name: Run benchmarks and verify outputs
+        env:
+          LANGS: python rust c cpp
+          PYTHON: python
+        run: ./run_all.sh 11
+      - name: Publish report
+        if: always()
+        run: |
+          [ -f results/report.md ] && cat results/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-report
+          path: results/
