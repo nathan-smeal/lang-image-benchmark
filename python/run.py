@@ -18,7 +18,7 @@ def main():
                         action="store_true",
                         help="Include slow pure-Python implementations")
     parser.add_argument("--task", default=None,
-                        help="Filter to a specific task (e.g. 'invert')")
+                        help="Comma-separated tasks to run: invert, blur, sharpen, resize")
     parser.add_argument("--impl", default=None,
                         help="Filter to a specific implementation slug")
     parser.add_argument("--format", choices=["table", "jsonl", "csv"], default="table",
@@ -31,7 +31,8 @@ def main():
     if not args.include_slow and not args.impl:
         impls = [i for i in impls if not i.slow]
     if args.task:
-        impls = [i for i in impls if i.task == args.task]
+        tasks = [t.strip() for t in args.task.split(",")]
+        impls = [i for i in impls if i.task in tasks]
     if args.impl:
         impls = [i for i in impls if i.slug == args.impl]
 

@@ -8,6 +8,7 @@
 #   IMAGES   space-separated image paths (default: images/lenna.png plus any
 #            images/synthetic_*.png made by tools/make_test_images.py)
 #   LANGS    space-separated subset of: python csharp rust c cpp haskell elixir
+#   TASKS    comma-separated subset of: invert,blur,sharpen,resize (default: all)
 #   NATIVE   set to 1 to tune C, C++ and Rust for this machine's CPU
 #   PYTHON   Python interpreter to use (default: python3)
 set -u
@@ -26,6 +27,7 @@ esac
 LANGS="${LANGS:-python csharp rust c cpp haskell elixir}"
 export NATIVE="${NATIVE:-0}"
 PYTHON="${PYTHON:-python3}"
+TASKS="${TASKS:-invert,blur,sharpen,resize}"
 
 if [ -z "${IMAGES:-}" ]; then
     IMAGES="images/lenna.png"
@@ -41,6 +43,7 @@ rm -rf "$RESULTS/raw" "$LOGS"
 mkdir -p "$RESULTS/raw" "$LOGS"
 
 echo "Iterations: $ITERATIONS   Native CPU tuning: $NATIVE"
+echo "Tasks:      $TASKS"
 echo "Images:     $IMAGES"
 echo
 
@@ -119,20 +122,20 @@ for image in $IMAGES; do
     echo "Running on $image"
     ready python && want python && run python "$stem" \
         "$PYTHON" python/run.py --image "$abs_image" -n "$ITERATIONS" \
-        --output-dir "$out_dir" --format jsonl
+        --output-dir "$out_dir" --format jsonl --task "$TASKS"
     ready csharp && want csharp && run csharp "$stem" \
-        dotnet csharp/bin/Release/net8.0/csharp_bench.dll "$abs_image" "$ITERATIONS" "$out_dir"
+        dotnet csharp/bin/Release/net8.0/csharp_bench.dll "$abs_image" "$ITERATIONS" "$out_dir" "$TASKS"
     ready rust && want rust && run rust "$stem" \
-        rust/target/release/rust_bench "$abs_image" "$ITERATIONS" "$out_dir"
+        rust/target/release/rust_bench "$abs_image" "$ITERATIONS" "$out_dir" "$TASKS"
     ready c && want c && run c "$stem" \
-        c/c_bench "$abs_image" "$ITERATIONS" "$out_dir"
+        c/c_bench "$abs_image" "$ITERATIONS" "$out_dir" "$TASKS"
     ready cpp && want cpp && run cpp "$stem" \
-        cpp/cpp_bench "$abs_image" "$ITERATIONS" "$out_dir"
+        cpp/cpp_bench "$abs_image" "$ITERATIONS" "$out_dir" "$TASKS"
     ready haskell && want haskell && run haskell "$stem" \
-        sh -c 'cd haskell && "$(cabal list-bin bench)" "$@"' sh "$abs_image" "$ITERATIONS" "$out_dir"
+        sh -c 'cd haskell && "$(cabal list-bin bench)" "$@"' sh "$abs_image" "$ITERATIONS" "$out_dir" "$TASKS"
     ready elixir && want elixir && run elixir "$stem" \
         sh -c 'cd elixir && mix run --no-deps-check -e "Bench.main(System.argv())" -- "$@"' \
-        sh "$abs_image" "$ITERATIONS" "$out_dir"
+        sh "$abs_image" "$ITERATIONS" "$out_dir" "$TASKS"
     echo
 done
 

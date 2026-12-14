@@ -41,12 +41,12 @@ def to_csv(results: List[BenchmarkResult]) -> str:
 
 def to_table(results: List[BenchmarkResult]) -> str:
     """Human-readable table, times in microseconds."""
-    header = (f"{'slug':<16} {'mode':<10} {'median_us':>12} {'mean_us':>12} "
+    header = (f"{'slug':<20} {'mode':<10} {'median_us':>12} {'mean_us':>12} "
               f"{'std_dev_us':>12} {'min_us':>12} {'max_us':>12}")
     lines = [header, "-" * len(header)]
     for r in results:
         lines.append(
-            f"{r.slug:<16} {r.mode:<10} {r.median * 1e6:>12.2f} {r.mean * 1e6:>12.2f} "
+            f"{r.slug:<20} {r.mode:<10} {r.median * 1e6:>12.2f} {r.mean * 1e6:>12.2f} "
             f"{r.std_dev * 1e6:>12.2f} {r.min * 1e6:>12.2f} {r.max * 1e6:>12.2f}"
         )
     return "\n".join(lines)

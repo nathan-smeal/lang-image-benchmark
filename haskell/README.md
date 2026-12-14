@@ -2,10 +2,13 @@
 
 ## Variants
 
-| Slug | Mode | Description |
-|------|------|-------------|
-| juicypixels-invert | allocating | JuicyPixels `pixelMap` |
-| haskell-manual | allocating | Byte loop over a mutable copy of the pixel vector |
+| Task | Slug | Mode | Description |
+|------|------|------|-------------|
+| invert | juicypixels-invert | allocating | JuicyPixels `pixelMap` |
+| invert | haskell-manual | allocating | Byte loop over a mutable copy of the pixel vector |
+| blur | haskell-blur | allocating | Separable, two `Vector.generate` passes |
+| sharpen | haskell-sharpen | allocating | `Vector.generate` |
+| resize | haskell-resize | allocating | `Vector.generate` |
 
 ## Setup
 
@@ -16,7 +19,7 @@ cabal build bench
 ## Usage
 
 ```bash
-cabal run -v0 bench -- <image> <iterations> <output_dir>
+cabal run -v0 bench -- <image> <iterations> <output_dir> [tasks]
 cabal run -v0 bench -- ../images/lenna.png 101 ../output/lenna
 ```
 

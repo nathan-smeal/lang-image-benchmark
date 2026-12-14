@@ -2,11 +2,14 @@
 
 ## Variants
 
-| Slug | Mode | Description |
-|------|------|-------------|
-| emgucv-invert | allocating | EmguCV `Image.Not()` |
-| emgucv-inplace | in-place | EmguCV `CvInvoke.BitwiseNot(img, img)` |
-| csharp-span | in-place | Manual `Span<byte>` loop over the image buffer |
+| Task | Slug | Mode | Description |
+|------|------|------|-------------|
+| invert | emgucv-invert | allocating | EmguCV `Image.Not()` |
+| invert | emgucv-inplace | in-place | EmguCV `CvInvoke.BitwiseNot(img, img)` |
+| invert | csharp-span | in-place | Manual `Span<byte>` loop |
+| blur | emgucv-blur | allocating | `CvInvoke.GaussianBlur`, 5x5 |
+| sharpen | emgucv-sharpen | allocating | `CvInvoke.Filter2D`, 3x3 |
+| resize | emgucv-resize | allocating | `CvInvoke.Resize`, `Inter.Area` |
 
 ## Setup
 
@@ -17,7 +20,7 @@ dotnet build -c Release
 ## Usage
 
 ```bash
-dotnet run -c Release -- <image> <iterations> <output_dir>
+dotnet run -c Release -- <image> <iterations> <output_dir> [tasks]
 dotnet run -c Release -- ../images/lenna.png 101 ../output/lenna
 ```
 

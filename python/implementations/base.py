@@ -10,6 +10,9 @@ class Implementation:
     image, depending on ``backend``) and returns the processed image.
     ``mode`` records whether it modifies that copy ("in-place") or returns a
     newly allocated image ("allocating"), so reports can show the difference.
+
+    Task definitions (kernels, edge handling, rounding) are documented in the
+    top-level README and implemented as references in tools/report.py.
     """
 
     task: str

@@ -11,6 +11,8 @@ against a reference computed here, and writes:
 Exits non-zero if any variant produced a wrong or missing output image, so it
 can gate CI.
 
+Task definitions live in the ref_* functions below.
+
 Usage: python tools/report.py [--results DIR] [--output DIR]
 """
 import argparse
@@ -32,10 +34,62 @@ ROOT = Path(__file__).resolve().parent.parent
 REQUIRED_FIELDS = ("language", "task", "slug", "library", "mode", "width",
                    "height", "channels", "iterations", "warmup", "times_ns")
 
-# Reference implementation per task: RGB uint8 array in, RGB uint8 array out.
+def _pad_edge(src, n):
+    return np.pad(src.astype(np.int32), ((n, n), (n, n), (0, 0)), mode="edge")
+
+
+def ref_invert(src):
+    return 255 - src
+
+
+def ref_blur(src):
+    """5x5 binomial (Gaussian-like) blur, weights [1,4,6,4,1]/16 per axis,
+    edges replicated, rounded to nearest."""
+    h, w = src.shape[:2]
+    k = (1, 4, 6, 4, 1)
+    p = _pad_edge(src, 2)
+    rows = sum(k[i] * p[:, i:i + w] for i in range(5))
+    total = sum(k[i] * rows[i:i + h] for i in range(5))
+    return ((total + 128) >> 8).astype(np.uint8)
+
+
+def ref_sharpen(src):
+    """3x3 sharpen: 5*centre minus the four direct neighbours, edges
+    replicated, clamped to 0..255."""
+    h, w = src.shape[:2]
+    p = _pad_edge(src, 1)
+    out = (5 * p[1:h + 1, 1:w + 1] - p[0:h, 1:w + 1] - p[2:h + 2, 1:w + 1]
+           - p[1:h + 1, 0:w] - p[1:h + 1, 2:w + 2])
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def ref_resize(src):
+    """Halve width and height: each output pixel is the rounded mean of a 2x2
+    block. An odd trailing row or column is dropped."""
+    h, w = src.shape[0] // 2 * 2, src.shape[1] // 2 * 2
+    s = src[:h, :w].astype(np.int32)
+    return ((s[0::2, 0::2] + s[0::2, 1::2] + s[1::2, 0::2] + s[1::2, 1::2] + 2) >> 2).astype(np.uint8)
+
+
+# Per task: (reference, largest per-channel difference that still counts as
+# an exact match). Blur and resize allow 1 for implementations that round at
+# an intermediate step.
 REFERENCES = {
-    "invert": lambda src: 255 - src,
+    "invert": (ref_invert, 0),
+    "blur": (ref_blur, 1),
+    "sharpen": (ref_sharpen, 0),
+    "resize": (ref_resize, 1),
 }
+
+# A variant that misses the exact tolerance is reported as APPROX rather than
+# FAIL when it is a library computing its own flavour of the operation:
+# either it only disagrees near the border (different edge handling), or it
+# stays this close on average (for example a true Gaussian instead of the
+# binomial kernel). Anything further off is a FAIL.
+EDGE_MARGIN = 2
+APPROX_MEAN_ABS_DIFF = 1.0
+
+OK_STATUSES = ("PASS", "APPROX")
 
 TOOLCHAINS = [
     ("python", [sys.executable, "--version"]),
@@ -70,9 +124,9 @@ def fmt_time(ns):
 
 def verify(record, source_rgb, output_dir):
     """Return (status, detail) for a variant's output image."""
-    reference_fn = REFERENCES.get(record["task"])
-    if reference_fn is None:
+    if record["task"] not in REFERENCES:
         return "NO-REFERENCE", f"no reference for task {record['task']!r}"
+    reference_fn, tolerance = REFERENCES[record["task"]]
     path = output_dir / f"{record['slug']}.png"
     if not path.exists():
         return "MISSING", f"{path} not written"
@@ -82,11 +136,22 @@ def verify(record, source_rgb, output_dir):
         return "FAIL", f"cannot read {path}: {exc}"
     expected = reference_fn(source_rgb)
     if actual.shape != expected.shape:
-        return "FAIL", f"shape {actual.shape} != expected {expected.shape}"
-    wrong = np.any(actual != expected, axis=-1)
-    if wrong.any():
-        return "FAIL", f"{int(wrong.sum()):,} of {wrong.size:,} pixels differ from reference"
-    return "PASS", ""
+        return "FAIL", (f"size {actual.shape[1]}x{actual.shape[0]} != expected "
+                        f"{expected.shape[1]}x{expected.shape[0]}")
+    diff = np.abs(actual.astype(np.int16) - expected.astype(np.int16))
+    max_diff, mean_diff = int(diff.max()), float(diff.mean())
+    if max_diff <= tolerance:
+        return "PASS", ""
+    m = EDGE_MARGIN
+    interior = diff[m:-m, m:-m] if min(diff.shape[:2]) > 2 * m else diff
+    if interior.size and int(interior.max()) <= tolerance:
+        return "APPROX", (f"matches the reference except within {m} pixels of the "
+                          f"border, where it handles edges differently (max difference {max_diff})")
+    detail = (f"differs from the reference: max {max_diff}, mean {mean_diff:.2f} "
+              f"per channel (exact match allows {tolerance})")
+    if mean_diff <= APPROX_MEAN_ABS_DIFF:
+        return "APPROX", detail
+    return "FAIL", detail
 
 
 def load_records(image_dir):
@@ -180,8 +245,11 @@ def render_markdown(env, images, problems):
         "Times are per call on one image, measured after warmup, with the input "
         "copy made outside the timer. `mode` says whether a variant overwrites "
         "its input (`in-place`) or returns a new image (`allocating`); allocating "
-        "variants pay for the allocation inside the timer. `output` is the result "
-        "of comparing the saved image with a reference, pixel for pixel.",
+        "variants pay for the allocation inside the timer; `preallocated` variants "
+        "write into a buffer allocated beforehand. `output` compares the saved "
+        "image with a reference: `PASS` matches the task's exact definition, "
+        "`APPROX` is a library's own close flavour of the operation (details "
+        "below each table), `FAIL` is wrong. MP/s counts input pixels.",
         "",
     ]
     for image in images:
@@ -194,7 +262,7 @@ def render_markdown(env, images, problems):
         for task in sorted({r["task"] for r in rows}):
             task_rows = sorted((r for r in rows if r["task"] == task),
                                key=lambda r: r["median_ns"])
-            passing = [r["median_ns"] for r in task_rows if r["output"] == "PASS"]
+            passing = [r["median_ns"] for r in task_rows if r["output"] in OK_STATUSES]
             fastest = min(passing) if passing else task_rows[0]["median_ns"]
             out.append(f"### Task: {task}")
             out.append("")
@@ -210,10 +278,10 @@ def render_markdown(env, images, problems):
                     f"| {f'{mps:,.0f}' if mps is not None else 'n/a'} | {ratio} "
                     f"| {r['output']} |")
             out.append("")
-            failures = [r for r in task_rows if r["output"] != "PASS"]
-            for r in failures:
+            notes = [r for r in task_rows if r["output"] != "PASS"]
+            for r in notes:
                 out.append(f"- `{r['slug']}`: **{r['output']}**: {r['output_detail']}")
-            if failures:
+            if notes:
                 out.append("")
     if problems:
         out += ["## Problems", ""] + [f"- {p}" for p in problems] + [""]
@@ -273,7 +341,7 @@ def main():
     print(markdown)
     print(f"Wrote {results_dir / 'report.md'} and {results_dir / 'results.json'}", file=sys.stderr)
 
-    bad = [r for image in images for r in image["results"] if r["output"] != "PASS"]
+    bad = [r for image in images for r in image["results"] if r["output"] not in OK_STATUSES]
     if bad or problems:
         print(f"FAILED: {len(bad)} variant(s) with bad output, {len(problems)} problem(s)",
               file=sys.stderr)

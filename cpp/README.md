@@ -2,10 +2,13 @@
 
 ## Variants
 
-| Slug | Mode | Description |
-|------|------|-------------|
-| cpp-transform | in-place | `std::transform` with a lambda |
-| cpp-manual | in-place | Manual byte loop |
+| Task | Slug | Mode | Description |
+|------|------|------|-------------|
+| invert | cpp-transform | in-place | `std::transform` with a lambda |
+| invert | cpp-manual | in-place | Manual byte loop |
+| blur | cpp-blur | preallocated | Manual separable loops, 16-bit intermediate |
+| sharpen | cpp-sharpen | preallocated | Manual loops |
+| resize | cpp-resize | preallocated | Manual 2x2 averaging loops |
 
 ## Setup
 
@@ -17,7 +20,7 @@ make NATIVE=1   # also tune for this CPU
 ## Usage
 
 ```bash
-./cpp_bench <image> <iterations> <output_dir>
+./cpp_bench <image> <iterations> <output_dir> [tasks]
 ./cpp_bench ../images/lenna.png 101 ../output/lenna
 ```
 

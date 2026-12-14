@@ -2,11 +2,17 @@
 
 ## Variants
 
-| Slug | Mode | Description |
-|------|------|-------------|
-| image-invert | in-place | `image::imageops::colorops::invert()` built-in |
-| image-manual | in-place | `pixels_mut()` loop, `255 - channel` per pixel |
-| rust-bytes | in-place | Flat byte loop over the raw buffer |
+| Task | Slug | Mode | Description |
+|------|------|------|-------------|
+| invert | image-invert | in-place | `imageops::colorops::invert()` |
+| invert | image-manual | in-place | `pixels_mut()` loop |
+| invert | rust-bytes | in-place | Flat byte loop over the raw buffer |
+| blur | rust-blur | preallocated | Manual separable loops |
+| blur | image-blur | allocating | `imageops::blur(img, 1.0)`, a true Gaussian (APPROX) |
+| sharpen | rust-sharpen | preallocated | Manual loops |
+| sharpen | image-sharpen | allocating | `imageops::filter3x3`; leaves the border unfiltered (APPROX) |
+| resize | rust-resize | preallocated | Manual 2x2 averaging loops |
+| resize | image-resize | allocating | `imageops::thumbnail` |
 
 ## Setup
 
@@ -18,7 +24,7 @@ RUSTFLAGS="-C target-cpu=native" cargo build --release   # also tune for this CP
 ## Usage
 
 ```bash
-cargo run --release -- <image> <iterations> <output_dir>
+cargo run --release -- <image> <iterations> <output_dir> [tasks]
 cargo run --release -- ../images/lenna.png 101 ../output/lenna
 ```
 

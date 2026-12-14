@@ -7,19 +7,45 @@ combined report.
 
 ## Languages
 
-| Language | Directory | Variants |
-|----------|-----------|----------|
-| Python | `python/` | NumPy, OpenCV (two ways), Pillow, Numba, pure Python (opt-in) |
-| C# | `csharp/` | EmguCV (allocating and in-place), manual `Span<byte>` loop |
-| Rust | `rust/` | `image` crate built-in, `image` crate pixel loop, raw byte loop |
-| C | `c/` | manual byte loop (stb_image for I/O) |
-| C++ | `cpp/` | `std::transform`, manual byte loop (stb_image for I/O) |
-| Haskell | `haskell/` | JuicyPixels `pixelMap`, mutable vector loop |
-| Elixir | `elixir/` | Nx tensor op, binary comprehension |
+| Language | Directory | Tasks | Variants |
+|----------|-----------|-------|----------|
+| Python | `python/` | all four | NumPy, OpenCV, Pillow, Numba; pure Python for invert (opt-in) |
+| C# | `csharp/` | all four | EmguCV; manual `Span<byte>` loop for invert |
+| Rust | `rust/` | all four | `image` crate built-ins, manual loops |
+| C | `c/` | all four | manual loops (stb_image for I/O) |
+| C++ | `cpp/` | all four | manual loops, `std::transform` for invert (stb_image for I/O) |
+| Haskell | `haskell/` | all four | manual vector code; JuicyPixels `pixelMap` for invert |
+| Elixir | `elixir/` | invert only | Nx tensor op, binary comprehension |
 
 ## Tasks
 
-- **invert**: `255 - value` on every channel of an 8-bit RGB image
+Every task works on an 8-bit RGB image and has one exact definition, so that
+hand-written code in any language can be checked pixel for pixel.
+
+| Task | Definition |
+|------|------------|
+| **invert** | `255 - value` on every channel. |
+| **blur** | 5x5 Gaussian-like blur with the binomial kernel `[1,4,6,4,1]/16` on each axis, edges replicated, rounded to nearest. |
+| **sharpen** | 3x3 kernel: 5 times the centre minus the four direct neighbours, edges replicated, clamped to 0..255. |
+| **resize** | Halve width and height. Each output pixel is the rounded mean of a 2x2 block; an odd trailing row or column is dropped. |
+
+The reference implementations are the `ref_*` functions in `tools/report.py`.
+
+Libraries do not all compute these exact things, so the report gives each
+variant one of three results:
+
+- **PASS**: matches the definition (blur and resize allow a difference of 1
+  for implementations that round at an intermediate step).
+- **APPROX**: the library's own close flavour of the operation. Either it
+  matches everywhere except within 2 pixels of the border (different edge
+  handling, for example Pillow's and the `image` crate's kernel filters), or
+  it differs by at most 1.0 per channel on average (for example a true
+  Gaussian with sigma 1 instead of the binomial kernel).
+- **FAIL**: anything else. A FAIL or a missing output fails the run.
+
+Resize is deliberately the exact 2x case. Arbitrary-scale bilinear or Lanczos
+resizing is not covered yet: libraries differ too much there for one shared
+reference.
 
 ## Quick start
 
@@ -45,6 +71,7 @@ Options:
 ```bash
 ./run_all.sh 31                              # iterations per variant (default 101)
 LANGS="rust c cpp" ./run_all.sh              # only some languages
+TASKS="blur,resize" ./run_all.sh             # only some tasks
 IMAGES="images/lenna.png my.png" ./run_all.sh
 NATIVE=1 ./run_all.sh                        # tune C, C++ and Rust for this CPU
 PYTHON=/path/to/python ./run_all.sh          # pick the Python interpreter
@@ -58,9 +85,12 @@ PYTHON=/path/to/python ./run_all.sh          # pick the Python interpreter
   about 10x slower, and Rust's `image-manual` is about 6x faster with
   `NATIVE=1` on the 220x220 image.
 - **`mode` matters.** `in-place` variants overwrite their input; `allocating`
-  variants return a new image and pay for the allocation inside the timer.
-  Each variant uses whichever is natural for its library, and the report
-  labels it.
+  variants return a new image and pay for the allocation inside the timer;
+  `preallocated` variants write into a buffer that already exists. Each
+  variant uses whichever is natural for its library, and the report labels it.
+- **Hand-written loops are plain, not tuned.** The manual C, C++, Rust and
+  Haskell variants are straightforward scalar code that relies on the
+  compiler; OpenCV uses hand-optimised SIMD and may use several threads.
 - **Small images flatter everyone.** `images/lenna.png` is 220x220 and fits in
   CPU cache. Generate the larger images for numbers that reflect memory
   bandwidth too.
@@ -103,14 +133,18 @@ machine that produced it.
 Each language has one runner program:
 
 ```
-<runner> <image> <iterations> <output_dir>
+<runner> <image> <iterations> <output_dir> [tasks]
 ```
+
+`[tasks]` is an optional comma-separated subset of the task names; without it
+the runner does every task it implements.
 
 It must:
 
 1. Load the image as 8-bit RGB (3 channels), dropping alpha if present.
 2. For each variant, do 3 untimed warmup calls, then `<iterations>` timed calls.
-3. Give each call a fresh copy of the image, made outside the timer.
+3. Never let one call see another's result: give in-place variants a fresh
+   copy of the image, made outside the timer.
 4. Time only the operation, with a monotonic clock.
 5. Save the last result as `<output_dir>/<slug>.png`.
 6. Print one JSON object per variant, on one line, to stdout:
@@ -122,9 +156,10 @@ It must:
 ```
 
 Statistics are computed in one place (`tools/report.py`), so they are identical
-for every language. To add a language, write a runner that follows this
-contract and add a build line and a run line to `run_all.sh`. To add a task,
-add its reference to `REFERENCES` in `tools/report.py`.
+for every language. `width` and `height` are the input size. To add a
+language, write a runner that follows this contract and add a build line and
+a run line to `run_all.sh`. To add a task, add its reference to `REFERENCES`
+in `tools/report.py` and implement it in the runners.
 
 ## Prerequisites
 

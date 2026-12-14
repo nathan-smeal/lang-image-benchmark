@@ -2,9 +2,12 @@
 
 ## Variants
 
-| Slug | Mode | Description |
-|------|------|-------------|
-| c-invert | in-place | Manual byte loop `255 - pixels[i]` |
+| Task | Slug | Mode | Description |
+|------|------|------|-------------|
+| invert | c-invert | in-place | Manual byte loop |
+| blur | c-blur | preallocated | Manual separable loops, 16-bit intermediate |
+| sharpen | c-sharpen | preallocated | Manual loops |
+| resize | c-resize | preallocated | Manual 2x2 averaging loops |
 
 ## Setup
 
@@ -16,7 +19,7 @@ make NATIVE=1   # also tune for this CPU
 ## Usage
 
 ```bash
-./c_bench <image> <iterations> <output_dir>
+./c_bench <image> <iterations> <output_dir> [tasks]
 ./c_bench ../images/lenna.png 101 ../output/lenna
 ```
 
